@@ -1,0 +1,5 @@
+.DS_Store
+*.log
+secrets.yaml
+*.db
+__pycache__/

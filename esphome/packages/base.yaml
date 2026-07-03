@@ -1,0 +1,4 @@
+# Wspólna konfiguracja dla wszystkich urządzeń ESPHome
+logger:
+api:
+ota:
