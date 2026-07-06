@@ -1,0 +1,602 @@
+﻿substitutions:
+  device_name: esp-parter
+  friendly_name: ESP Parter
+
+  # Czas pełnego przejazdu rolety.
+  # Na razie zostaw 23000 ms, potem zmierzymy realnie.
+  roller_open_time_ms: "23000"
+  roller_close_time_ms: "23000"
+
+  # Martwa strefa pozycji, żeby nie szarpać dla bardzo małej różnicy.
+  roller_position_deadband: "0.02"
+
+  # Przerwa bezpieczeństwa przy zmianie kierunku.
+  relay_guard_time: 300ms
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  variant: esp32
+  framework:
+    type: esp-idf
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+  ap:
+    ssid: "${friendly_name} Fallback"
+    password: !secret fallback_ap_password
+
+captive_portal:
+
+# ============================================================================
+# GLOBALS - WŁASNY STAN STEROWNIKA
+# ============================================================================
+
+globals:
+  # Pozycja rolety:
+  # 0.0 = całkowicie zamknięta
+  # 1.0 = całkowicie otwarta
+  - id: roller_position
+    type: float
+    restore_value: yes
+    initial_value: '0.5'
+
+  # Kierunek ruchu:
+  # 0 = stoi
+  # 1 = jedzie w górę
+  # -1 = jedzie w dół
+  - id: roller_direction
+    type: int
+    restore_value: no
+    initial_value: '0'
+
+  # Ostatni czas aktualizacji pozycji.
+  - id: roller_last_update_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+  # Pozycja docelowa dla ruchu automatycznego.
+  - id: roller_target_position
+    type: float
+    restore_value: no
+    initial_value: '0.0'
+
+  # Czy aktywny jest ruch do pozycji docelowej.
+  - id: roller_target_enabled
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  # Flaga żądania automatycznego zatrzymania.
+  - id: roller_auto_stop_requested
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  # Antyspam przycisków.
+  - id: last_action_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+  # Tryb ręcznego trzymania przycisku GÓRA.
+  - id: hold_up_active
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  # Tryb ręcznego trzymania przycisku DÓŁ.
+  - id: hold_down_active
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+# ============================================================================
+# PRZEKAŹNIKI
+# GPIO18 = GÓRA
+# GPIO19 = DÓŁ
+# Moduł aktywny stanem niskim, dlatego inverted: true.
+# ============================================================================
+
+switch:
+  - platform: gpio
+    id: relay_up
+    internal: true
+    pin:
+      number: GPIO18
+      inverted: true
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay_down
+    internal: true
+    pin:
+      number: GPIO19
+      inverted: true
+    restore_mode: ALWAYS_OFF
+
+# ============================================================================
+# WŁASNY COVER - BEZ platform: time_based
+# ============================================================================
+
+cover:
+  - platform: template
+    id: roleta_test
+    name: "Roleta Test"
+    has_position: true
+    assumed_state: true
+
+    lambda: |-
+      return id(roller_position);
+
+    open_action:
+      - lambda: |-
+          id(roller_target_position) = 1.0f;
+          id(roller_target_enabled) = true;
+      - script.execute: roller_start_up
+
+    close_action:
+      - lambda: |-
+          id(roller_target_position) = 0.0f;
+          id(roller_target_enabled) = true;
+      - script.execute: roller_start_down
+
+    stop_action:
+      - script.execute: roller_stop
+
+    position_action:
+      - lambda: |-
+          id(roller_target_position) = pos;
+          id(roller_target_enabled) = true;
+
+      - if:
+          condition:
+            lambda: |-
+              return pos > id(roller_position) + ${roller_position_deadband};
+          then:
+            - script.execute: roller_start_up
+          else:
+            - if:
+                condition:
+                  lambda: |-
+                    return pos < id(roller_position) - ${roller_position_deadband};
+                then:
+                  - script.execute: roller_start_down
+                else:
+                  - script.execute: roller_stop
+
+# ============================================================================
+# AKTUALIZACJA POZYCJI
+# To jest serce własnego sterownika.
+# Co 100 ms liczymy pozycję na podstawie czasu ruchu.
+# ============================================================================
+
+interval:
+  - interval: 100ms
+    then:
+      - lambda: |-
+          id(roller_auto_stop_requested) = false;
+
+          if (id(roller_direction) == 0) {
+            return;
+          }
+
+          const uint32_t now = millis();
+
+          if (id(roller_last_update_ms) == 0) {
+            id(roller_last_update_ms) = now;
+            return;
+          }
+
+          const uint32_t dt = now - id(roller_last_update_ms);
+          id(roller_last_update_ms) = now;
+
+          if (id(roller_direction) == 1) {
+            id(roller_position) += (float) dt / (float) ${roller_open_time_ms};
+
+            if (id(roller_position) >= 1.0f) {
+              id(roller_position) = 1.0f;
+              id(roller_auto_stop_requested) = true;
+            }
+
+            if (id(roller_target_enabled) && id(roller_position) >= id(roller_target_position)) {
+              id(roller_position) = id(roller_target_position);
+              id(roller_auto_stop_requested) = true;
+            }
+          }
+
+          if (id(roller_direction) == -1) {
+            id(roller_position) -= (float) dt / (float) ${roller_close_time_ms};
+
+            if (id(roller_position) <= 0.0f) {
+              id(roller_position) = 0.0f;
+              id(roller_auto_stop_requested) = true;
+            }
+
+            if (id(roller_target_enabled) && id(roller_position) <= id(roller_target_position)) {
+              id(roller_position) = id(roller_target_position);
+              id(roller_auto_stop_requested) = true;
+            }
+          }
+
+          if (id(roller_position) < 0.0f) {
+            id(roller_position) = 0.0f;
+          }
+
+          if (id(roller_position) > 1.0f) {
+            id(roller_position) = 1.0f;
+          }
+
+      - cover.template.publish:
+          id: roleta_test
+          position: !lambda |-
+            return id(roller_position);
+          current_operation: !lambda |-
+            if (id(roller_direction) == 1) {
+              return COVER_OPERATION_OPENING;
+            }
+
+            if (id(roller_direction) == -1) {
+              return COVER_OPERATION_CLOSING;
+            }
+
+            return COVER_OPERATION_IDLE;
+
+      - if:
+          condition:
+            lambda: |-
+              return id(roller_auto_stop_requested);
+          then:
+            - script.execute: roller_stop
+
+# ============================================================================
+# SKRYPTY STEROWNIKA
+# ============================================================================
+
+script:
+  # Start ruchu w górę.
+  - id: roller_start_up
+    mode: restart
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return id(roller_position) >= 0.995f && id(roller_target_enabled);
+          then:
+            - lambda: |-
+                id(roller_position) = 1.0f;
+            - script.execute: roller_stop
+          else:
+            - switch.turn_off: relay_down
+            - switch.turn_off: relay_up
+            - delay: ${relay_guard_time}
+            - switch.turn_on: relay_up
+            - lambda: |-
+                id(roller_direction) = 1;
+                id(roller_last_update_ms) = millis();
+            - cover.template.publish:
+                id: roleta_test
+                position: !lambda |-
+                  return id(roller_position);
+                current_operation: OPENING
+
+  # Start ruchu w dół.
+  - id: roller_start_down
+    mode: restart
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return id(roller_position) <= 0.005f && id(roller_target_enabled);
+          then:
+            - lambda: |-
+                id(roller_position) = 0.0f;
+            - script.execute: roller_stop
+          else:
+            - switch.turn_off: relay_up
+            - switch.turn_off: relay_down
+            - delay: ${relay_guard_time}
+            - switch.turn_on: relay_down
+            - lambda: |-
+                id(roller_direction) = -1;
+                id(roller_last_update_ms) = millis();
+            - cover.template.publish:
+                id: roleta_test
+                position: !lambda |-
+                  return id(roller_position);
+                current_operation: CLOSING
+
+  # Stop.
+  - id: roller_stop
+    mode: restart
+    then:
+      - switch.turn_off: relay_up
+      - switch.turn_off: relay_down
+      - lambda: |-
+          id(roller_direction) = 0;
+          id(roller_last_update_ms) = 0;
+          id(roller_target_enabled) = false;
+          id(hold_up_active) = false;
+          id(hold_down_active) = false;
+
+          if (id(roller_position) < 0.0f) {
+            id(roller_position) = 0.0f;
+          }
+
+          if (id(roller_position) > 1.0f) {
+            id(roller_position) = 1.0f;
+          }
+
+      - cover.template.publish:
+          id: roleta_test
+          position: !lambda |-
+            return id(roller_position);
+          current_operation: IDLE
+
+  # Krótki klik GÓRA:
+  # stoi -> jedzie do góry
+  # jedzie do góry -> stop
+  # jedzie w dół -> zmienia kierunek na górę
+  - id: smart_up
+    mode: restart
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return millis() - id(last_action_ms) > 450;
+          then:
+            - lambda: |-
+                id(last_action_ms) = millis();
+
+            - if:
+                condition:
+                  lambda: |-
+                    return id(roller_direction) == 1;
+                then:
+                  - script.execute: roller_stop
+                else:
+                  - lambda: |-
+                      id(roller_target_position) = 1.0f;
+                      id(roller_target_enabled) = true;
+                  - script.execute: roller_start_up
+
+  # Krótki klik DÓŁ:
+  # stoi -> jedzie w dół
+  # jedzie w dół -> stop
+  # jedzie w górę -> zmienia kierunek na dół
+  - id: smart_down
+    mode: restart
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return millis() - id(last_action_ms) > 450;
+          then:
+            - lambda: |-
+                id(last_action_ms) = millis();
+
+            - if:
+                condition:
+                  lambda: |-
+                    return id(roller_direction) == -1;
+                then:
+                  - script.execute: roller_stop
+                else:
+                  - lambda: |-
+                      id(roller_target_position) = 0.0f;
+                      id(roller_target_enabled) = true;
+                  - script.execute: roller_start_down
+
+  # Pełne otwarcie.
+  - id: roller_open_full
+    mode: restart
+    then:
+      - lambda: |-
+          id(roller_target_position) = 1.0f;
+          id(roller_target_enabled) = true;
+      - script.execute: roller_start_up
+
+  # Pełne zamknięcie.
+  - id: roller_close_full
+    mode: restart
+    then:
+      - lambda: |-
+          id(roller_target_position) = 0.0f;
+          id(roller_target_enabled) = true;
+      - script.execute: roller_start_down
+
+# ============================================================================
+# PRZYCISKI LOKALNE
+# GPIO21 = GÓRA
+# GPIO22 = DÓŁ
+#
+# Funkcje:
+# - pojedynczy klik: start / stop
+# - podwójny klik: pełne otwarcie / pełne zamknięcie
+# - przytrzymanie > 2 s: ruch tylko podczas trzymania
+# ============================================================================
+
+binary_sensor:
+  - platform: gpio
+    id: button_up
+    name: "Przycisk Góra"
+    pin:
+      number: GPIO21
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 20ms
+
+    on_press:
+      - delay: 2s
+      - if:
+          condition:
+            binary_sensor.is_on: button_up
+          then:
+            - lambda: |-
+                id(hold_up_active) = true;
+                id(roller_target_enabled) = false;
+            - script.execute: roller_start_up
+
+    on_release:
+      - if:
+          condition:
+            lambda: |-
+              return id(hold_up_active);
+          then:
+            - script.execute: roller_stop
+
+    on_multi_click:
+      # Podwójny klik GÓRA: pełne otwarcie.
+      - timing:
+          - ON for 50ms to 400ms
+          - OFF for 50ms to 350ms
+          - ON for 50ms to 400ms
+          - OFF for at least 250ms
+        then:
+          - script.execute: roller_open_full
+
+      # Pojedynczy klik GÓRA: start / stop.
+      - timing:
+          - ON for 50ms to 500ms
+          - OFF for at least 450ms
+        then:
+          - script.execute: smart_up
+
+  - platform: gpio
+    id: button_down
+    name: "Przycisk Dół"
+    pin:
+      number: GPIO22
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 20ms
+
+    on_press:
+      - delay: 2s
+      - if:
+          condition:
+            binary_sensor.is_on: button_down
+          then:
+            - lambda: |-
+                id(hold_down_active) = true;
+                id(roller_target_enabled) = false;
+            - script.execute: roller_start_down
+
+    on_release:
+      - if:
+          condition:
+            lambda: |-
+              return id(hold_down_active);
+          then:
+            - script.execute: roller_stop
+
+    on_multi_click:
+      # Podwójny klik DÓŁ: pełne zamknięcie.
+      - timing:
+          - ON for 50ms to 400ms
+          - OFF for 50ms to 350ms
+          - ON for 50ms to 400ms
+          - OFF for at least 250ms
+        then:
+          - script.execute: roller_close_full
+
+      # Pojedynczy klik DÓŁ: start / stop.
+      - timing:
+          - ON for 50ms to 500ms
+          - OFF for at least 450ms
+        then:
+          - script.execute: smart_down
+
+# ============================================================================
+# DIAGNOSTYKA ROLETA
+# ============================================================================
+
+sensor:
+  - platform: template
+    name: "Roleta Test Pozycja"
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 1s
+    lambda: |-
+      return id(roller_position) * 100.0f;
+
+  - platform: wifi_signal
+    name: "ESP WiFi"
+    update_interval: 60s
+
+  - platform: uptime
+    name: "ESP Uptime"
+    update_interval: 60s
+
+text_sensor:
+  - platform: template
+    name: "Roleta Test Stan"
+    update_interval: 1s
+    lambda: |-
+      if (id(roller_direction) == 1) {
+        return {"Otwieranie"};
+      }
+
+      if (id(roller_direction) == -1) {
+        return {"Zamykanie"};
+      }
+
+      return {"Stop"};
+
+  - platform: wifi_info
+    ip_address:
+      name: "ESP IP"
+    ssid:
+      name: "ESP WiFi SSID"
+    mac_address:
+      name: "ESP MAC"
+
+  - platform: version
+    name: "ESPHome Version"
+    hide_timestamp: true
+
+button:
+  - platform: restart
+    name: "Restart ESP"
+
+  - platform: template
+    name: "Roleta Test Ustaw jako otwarta"
+    on_press:
+      - script.execute: roller_stop
+      - lambda: |-
+          id(roller_position) = 1.0f;
+      - cover.template.publish:
+          id: roleta_test
+          position: 1.0
+          current_operation: IDLE
+
+  - platform: template
+    name: "Roleta Test Ustaw jako zamknięta"
+    on_press:
+      - script.execute: roller_stop
+      - lambda: |-
+          id(roller_position) = 0.0f;
+      - cover.template.publish:
+          id: roleta_test
+          position: 0.0
+          current_operation: IDLE
