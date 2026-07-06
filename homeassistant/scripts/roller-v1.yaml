@@ -272,6 +272,46 @@ script:
   - id: roller_start_up
     mode: restart
     then:
+      # Najpierw zamrażamy aktualną pozycję i zatrzymujemy logikę ruchu.
+      # To naprawia błąd przeskoku pozycji przy zmianie kierunku.
+      - lambda: |-
+          const uint32_t now = millis();
+
+          if (id(roller_direction) != 0 && id(roller_last_update_ms) != 0) {
+            const uint32_t dt = now - id(roller_last_update_ms);
+
+            if (id(roller_direction) == 1) {
+              id(roller_position) += (float) dt / (float) ${roller_open_time_ms};
+            }
+
+            if (id(roller_direction) == -1) {
+              id(roller_position) -= (float) dt / (float) ${roller_close_time_ms};
+            }
+
+            if (id(roller_position) < 0.0f) {
+              id(roller_position) = 0.0f;
+            }
+
+            if (id(roller_position) > 1.0f) {
+              id(roller_position) = 1.0f;
+            }
+          }
+
+          id(roller_direction) = 0;
+          id(roller_last_update_ms) = 0;
+          id(roller_auto_stop_requested) = false;
+
+      - switch.turn_off: relay_down
+      - switch.turn_off: relay_up
+
+      - cover.template.publish:
+          id: roleta_test
+          position: !lambda |-
+            return id(roller_position);
+          current_operation: IDLE
+
+      - delay: ${relay_guard_time}
+
       - if:
           condition:
             lambda: |-
@@ -281,9 +321,6 @@ script:
                 id(roller_position) = 1.0f;
             - script.execute: roller_stop
           else:
-            - switch.turn_off: relay_down
-            - switch.turn_off: relay_up
-            - delay: ${relay_guard_time}
             - switch.turn_on: relay_up
             - lambda: |-
                 id(roller_direction) = 1;
@@ -298,6 +335,46 @@ script:
   - id: roller_start_down
     mode: restart
     then:
+      # Najpierw zamrażamy aktualną pozycję i zatrzymujemy logikę ruchu.
+      # To naprawia błąd przeskoku pozycji przy zmianie kierunku.
+      - lambda: |-
+          const uint32_t now = millis();
+
+          if (id(roller_direction) != 0 && id(roller_last_update_ms) != 0) {
+            const uint32_t dt = now - id(roller_last_update_ms);
+
+            if (id(roller_direction) == 1) {
+              id(roller_position) += (float) dt / (float) ${roller_open_time_ms};
+            }
+
+            if (id(roller_direction) == -1) {
+              id(roller_position) -= (float) dt / (float) ${roller_close_time_ms};
+            }
+
+            if (id(roller_position) < 0.0f) {
+              id(roller_position) = 0.0f;
+            }
+
+            if (id(roller_position) > 1.0f) {
+              id(roller_position) = 1.0f;
+            }
+          }
+
+          id(roller_direction) = 0;
+          id(roller_last_update_ms) = 0;
+          id(roller_auto_stop_requested) = false;
+
+      - switch.turn_off: relay_up
+      - switch.turn_off: relay_down
+
+      - cover.template.publish:
+          id: roleta_test
+          position: !lambda |-
+            return id(roller_position);
+          current_operation: IDLE
+
+      - delay: ${relay_guard_time}
+
       - if:
           condition:
             lambda: |-
@@ -307,9 +384,6 @@ script:
                 id(roller_position) = 0.0f;
             - script.execute: roller_stop
           else:
-            - switch.turn_off: relay_up
-            - switch.turn_off: relay_down
-            - delay: ${relay_guard_time}
             - switch.turn_on: relay_down
             - lambda: |-
                 id(roller_direction) = -1;
