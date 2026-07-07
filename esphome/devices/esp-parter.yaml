@@ -105,6 +105,16 @@ globals:
     restore_value: no
     initial_value: 'false'
 
+  - id: suppress_up_click
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: suppress_down_click
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
 # ============================================================================
 # PRZEKAŹNIKI
 # GPIO18 = GÓRA
@@ -272,61 +282,163 @@ script:
   - id: roller_start_up
     mode: restart
     then:
+      - script.stop: roller_start_down
       - if:
           condition:
             lambda: |-
-              return id(roller_position) >= 0.995f && id(roller_target_enabled);
+              return id(roller_direction) == 1;
           then:
-            - lambda: |-
-                id(roller_position) = 1.0f;
-            - script.execute: roller_stop
+            - logger.log: "Roleta juz jedzie w gore - nie restartuje przekaznika."
           else:
+            - lambda: |-
+                const uint32_t now = millis();
+
+                if (id(roller_direction) != 0 && id(roller_last_update_ms) != 0) {
+                  const uint32_t dt = now - id(roller_last_update_ms);
+
+                  if (id(roller_direction) == 1) {
+                    id(roller_position) += (float) dt / (float) ${roller_open_time_ms};
+                  }
+
+                  if (id(roller_direction) == -1) {
+                    id(roller_position) -= (float) dt / (float) ${roller_close_time_ms};
+                  }
+
+                  if (id(roller_position) < 0.0f) {
+                    id(roller_position) = 0.0f;
+                  }
+
+                  if (id(roller_position) > 1.0f) {
+                    id(roller_position) = 1.0f;
+                  }
+                }
+
+                id(roller_direction) = 0;
+                id(roller_last_update_ms) = 0;
+                id(roller_auto_stop_requested) = false;
+
             - switch.turn_off: relay_down
             - switch.turn_off: relay_up
-            - delay: ${relay_guard_time}
-            - switch.turn_on: relay_up
-            - lambda: |-
-                id(roller_direction) = 1;
-                id(roller_last_update_ms) = millis();
+
             - cover.template.publish:
                 id: roleta_test
                 position: !lambda |-
                   return id(roller_position);
-                current_operation: OPENING
+                current_operation: IDLE
+
+            - delay: ${relay_guard_time}
+
+            - if:
+                condition:
+                  lambda: |-
+                    return id(roller_position) >= 0.995f && id(roller_target_enabled);
+                then:
+                  - lambda: |-
+                      id(roller_position) = 1.0f;
+                  - script.execute: roller_stop
+                else:
+                  - switch.turn_on: relay_up
+                  - lambda: |-
+                      id(roller_direction) = 1;
+                      id(roller_last_update_ms) = millis();
+                  - cover.template.publish:
+                      id: roleta_test
+                      position: !lambda |-
+                        return id(roller_position);
+                      current_operation: OPENING
 
   # Start ruchu w dół.
   - id: roller_start_down
     mode: restart
     then:
+      - script.stop: roller_start_up
       - if:
           condition:
             lambda: |-
-              return id(roller_position) <= 0.005f && id(roller_target_enabled);
+              return id(roller_direction) == -1;
           then:
-            - lambda: |-
-                id(roller_position) = 0.0f;
-            - script.execute: roller_stop
+            - logger.log: "Roleta juz jedzie w dol - nie restartuje przekaznika."
           else:
+            - lambda: |-
+                const uint32_t now = millis();
+
+                if (id(roller_direction) != 0 && id(roller_last_update_ms) != 0) {
+                  const uint32_t dt = now - id(roller_last_update_ms);
+
+                  if (id(roller_direction) == 1) {
+                    id(roller_position) += (float) dt / (float) ${roller_open_time_ms};
+                  }
+
+                  if (id(roller_direction) == -1) {
+                    id(roller_position) -= (float) dt / (float) ${roller_close_time_ms};
+                  }
+
+                  if (id(roller_position) < 0.0f) {
+                    id(roller_position) = 0.0f;
+                  }
+
+                  if (id(roller_position) > 1.0f) {
+                    id(roller_position) = 1.0f;
+                  }
+                }
+
+                id(roller_direction) = 0;
+                id(roller_last_update_ms) = 0;
+                id(roller_auto_stop_requested) = false;
+
             - switch.turn_off: relay_up
             - switch.turn_off: relay_down
-            - delay: ${relay_guard_time}
-            - switch.turn_on: relay_down
-            - lambda: |-
-                id(roller_direction) = -1;
-                id(roller_last_update_ms) = millis();
+
             - cover.template.publish:
                 id: roleta_test
                 position: !lambda |-
                   return id(roller_position);
-                current_operation: CLOSING
+                current_operation: IDLE
+
+            - delay: ${relay_guard_time}
+
+            - if:
+                condition:
+                  lambda: |-
+                    return id(roller_position) <= 0.005f && id(roller_target_enabled);
+                then:
+                  - lambda: |-
+                      id(roller_position) = 0.0f;
+                  - script.execute: roller_stop
+                else:
+                  - switch.turn_on: relay_down
+                  - lambda: |-
+                      id(roller_direction) = -1;
+                      id(roller_last_update_ms) = millis();
+                  - cover.template.publish:
+                      id: roleta_test
+                      position: !lambda |-
+                        return id(roller_position);
+                      current_operation: CLOSING
 
   # Stop.
   - id: roller_stop
     mode: restart
     then:
+      - script.stop: roller_start_up
+      - script.stop: roller_start_down
       - switch.turn_off: relay_up
       - switch.turn_off: relay_down
       - lambda: |-
+          const uint32_t now = millis();
+
+          if (id(roller_direction) != 0 && id(roller_last_update_ms) != 0) {
+            const uint32_t dt = now - id(roller_last_update_ms);
+
+            if (id(roller_direction) == 1) {
+              id(roller_position) += (float) dt / (float) ${roller_open_time_ms};
+            }
+
+            if (id(roller_direction) == -1) {
+              id(roller_position) -= (float) dt / (float) ${roller_close_time_ms};
+            }
+          }
+
           id(roller_direction) = 0;
           id(roller_last_update_ms) = 0;
           id(roller_target_enabled) = false;
@@ -419,6 +531,20 @@ script:
           id(roller_target_enabled) = true;
       - script.execute: roller_start_down
 
+  - id: clear_up_click_suppression
+    mode: restart
+    then:
+      - delay: 1500ms
+      - lambda: |-
+          id(suppress_up_click) = false;
+
+  - id: clear_down_click_suppression
+    mode: restart
+    then:
+      - delay: 1500ms
+      - lambda: |-
+          id(suppress_down_click) = false;
+
 # ============================================================================
 # PRZYCISKI LOKALNE
 # GPIO21 = GÓRA
@@ -444,15 +570,41 @@ binary_sensor:
       - delayed_on_off: 20ms
 
     on_press:
-      - delay: 2s
       - if:
           condition:
-            binary_sensor.is_on: button_up
+            lambda: |-
+              return id(roller_direction) == 1;
           then:
+            # Jeżeli roleta już jedzie w górę, klik GÓRA ma ją zatrzymać NATYCHMIAST.
+            # Dodatkowo blokujemy późniejszy on_multi_click, żeby nie uruchomił ruchu ponownie.
             - lambda: |-
-                id(hold_up_active) = true;
-                id(roller_target_enabled) = false;
-            - script.execute: roller_start_up
+                id(suppress_up_click) = true;
+                id(hold_up_active) = false;
+            - script.execute: roller_stop
+            - script.execute: clear_up_click_suppression
+          else:
+            # Przytrzymanie ponad 2 sekundy:
+            # jeśli roleta nie jedzie już w górę, uruchamia tryb ręczny.
+            - delay: 2s
+            - if:
+                condition:
+                  binary_sensor.is_on: button_up
+                then:
+                  - if:
+                      condition:
+                        lambda: |-
+                          return id(roller_direction) == 1;
+                      then:
+                        - lambda: |-
+                            id(suppress_up_click) = true;
+                            id(hold_up_active) = false;
+                        - script.execute: roller_stop
+                        - script.execute: clear_up_click_suppression
+                      else:
+                        - lambda: |-
+                            id(hold_up_active) = true;
+                            id(roller_target_enabled) = false;
+                        - script.execute: roller_start_up
 
     on_release:
       - if:
@@ -470,14 +622,30 @@ binary_sensor:
           - ON for 50ms to 400ms
           - OFF for at least 250ms
         then:
-          - script.execute: roller_open_full
+          - if:
+              condition:
+                lambda: |-
+                  return !id(suppress_up_click);
+              then:
+                - script.execute: roller_open_full
+              else:
+                - lambda: |-
+                    id(suppress_up_click) = false;
 
       # Pojedynczy klik GÓRA: start / stop.
       - timing:
           - ON for 50ms to 500ms
           - OFF for at least 450ms
         then:
-          - script.execute: smart_up
+          - if:
+              condition:
+                lambda: |-
+                  return !id(suppress_up_click);
+              then:
+                - script.execute: smart_up
+              else:
+                - lambda: |-
+                    id(suppress_up_click) = false;
 
   - platform: gpio
     id: button_down
@@ -492,15 +660,41 @@ binary_sensor:
       - delayed_on_off: 20ms
 
     on_press:
-      - delay: 2s
       - if:
           condition:
-            binary_sensor.is_on: button_down
+            lambda: |-
+              return id(roller_direction) == -1;
           then:
+            # Jeżeli roleta już jedzie w dół, klik DÓŁ ma ją zatrzymać NATYCHMIAST.
+            # Dodatkowo blokujemy późniejszy on_multi_click.
             - lambda: |-
-                id(hold_down_active) = true;
-                id(roller_target_enabled) = false;
-            - script.execute: roller_start_down
+                id(suppress_down_click) = true;
+                id(hold_down_active) = false;
+            - script.execute: roller_stop
+            - script.execute: clear_down_click_suppression
+          else:
+            # Przytrzymanie ponad 2 sekundy:
+            # jeśli roleta nie jedzie już w dół, uruchamia tryb ręczny.
+            - delay: 2s
+            - if:
+                condition:
+                  binary_sensor.is_on: button_down
+                then:
+                  - if:
+                      condition:
+                        lambda: |-
+                          return id(roller_direction) == -1;
+                      then:
+                        - lambda: |-
+                            id(suppress_down_click) = true;
+                            id(hold_down_active) = false;
+                        - script.execute: roller_stop
+                        - script.execute: clear_down_click_suppression
+                      else:
+                        - lambda: |-
+                            id(hold_down_active) = true;
+                            id(roller_target_enabled) = false;
+                        - script.execute: roller_start_down
 
     on_release:
       - if:
@@ -518,14 +712,30 @@ binary_sensor:
           - ON for 50ms to 400ms
           - OFF for at least 250ms
         then:
-          - script.execute: roller_close_full
+          - if:
+              condition:
+                lambda: |-
+                  return !id(suppress_down_click);
+              then:
+                - script.execute: roller_close_full
+              else:
+                - lambda: |-
+                    id(suppress_down_click) = false;
 
       # Pojedynczy klik DÓŁ: start / stop.
       - timing:
           - ON for 50ms to 500ms
           - OFF for at least 450ms
         then:
-          - script.execute: smart_down
+          - if:
+              condition:
+                lambda: |-
+                  return !id(suppress_down_click);
+              then:
+                - script.execute: smart_down
+              else:
+                - lambda: |-
+                    id(suppress_down_click) = false;
 
 # ============================================================================
 # DIAGNOSTYKA ROLETA
